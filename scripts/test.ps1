@@ -1,4 +1,3 @@
-
 param(
   [string]$BaseUrl = "http://localhost:3000"
 )
@@ -45,4 +44,3 @@ if ($dbCount -ne $webCount) {
 }
 
 Write-Host "All application and database tests passed."
-```
