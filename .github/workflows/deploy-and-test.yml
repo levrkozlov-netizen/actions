@@ -48,6 +48,11 @@ jobs:
       - name: Run application and database tests
         shell: pwsh
         run: |
+          Get-Content .env | ForEach-Object {
+            if ($_ -match '^([^#][^=]*)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], "Process")
+            }
+          }
           ./scripts/test.ps1 -BaseUrl "http://localhost:$env:APP_PORT"
 
       - name: Create sanitized .env artifact and test report
