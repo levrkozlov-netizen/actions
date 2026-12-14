@@ -1,0 +1,88 @@
+name: Full Stack Application Deployment Test
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  COMPOSE_PROJECT_NAME: actions-demo
+
+jobs:
+  deploy-and-test:
+    runs-on: [self-hosted, Windows, X64]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Create .env from GitHub Secrets
+        shell: pwsh
+        run: |
+          @"
+          DB_HOST=${{ secrets.DB_HOST }}
+          DB_PORT=${{ secrets.DB_PORT }}
+          DB_NAME=${{ secrets.DB_NAME }}
+          DB_USER=${{ secrets.DB_USER }}
+          DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+          APP_PORT=${{ secrets.APP_PORT }}
+          APP_SECRET=${{ secrets.APP_SECRET }}
+          API_KEY=${{ secrets.API_KEY }}
+          COMPOSE_PROJECT_NAME=${{ env.COMPOSE_PROJECT_NAME }}
+          "@ | Set-Content -Path .env -Encoding utf8
+          Write-Host "Created .env from repository secrets (values hidden)."
+
+      - name: Verify Docker
+        shell: pwsh
+        run: |
+          docker version
+          docker compose version
+
+      - name: Deploy with Docker Compose
+        shell: pwsh
+        run: |
+          docker compose up -d --build
+          if ($LASTEXITCODE -ne 0) { throw "Docker Compose deployment failed." }
+          Start-Sleep -Seconds 15
+          docker compose ps
+
+      - name: Run application and database tests
+        shell: pwsh
+        run: |
+          ./scripts/test.ps1 -BaseUrl "http://localhost:$env:APP_PORT"
+
+      - name: Create sanitized .env artifact and test report
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          if (Test-Path .env) {
+            Get-Content .env | ForEach-Object {
+              if ($_ -match '^([^=]+)=') { "$($Matches[1])=***" }
+            } | Set-Content artifacts/.env -Encoding utf8
+          }
+          @"
+          # Deployment Test Report
+          - Repository: $env:GITHUB_REPOSITORY
+          - Run: $env:GITHUB_RUN_ID
+          - Date: $(Get-Date -Format o)
+          - Docker Compose status: see docker-ps.txt
+          - Health endpoint: checked by scripts/test.ps1
+          - Database/API record count consistency: checked by scripts/test.ps1
+          "@ | Set-Content artifacts/test-report.md -Encoding utf8
+
+      - name: Save Docker logs and state
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          docker compose logs --no-color 2>&1 | Out-File artifacts/deployment-logs.txt
+          docker compose ps -a 2>&1 | Out-File artifacts/docker-ps.txt
+          docker images 2>&1 | Out-File artifacts/docker-images.txt
+
+      - name: Upload deployment artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-artifacts
+          path: artifacts/
+          retention-days: 30
