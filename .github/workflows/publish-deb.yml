@@ -1,0 +1,125 @@
+
+name: Build and Publish SysPulse Debian Package
+
+on:
+  push:
+    branches:
+      - release
+  workflow_dispatch:
+
+jobs:
+  build-publish-verify:
+    runs-on: [self-hosted, Windows, X64]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and publish Debian package
+        shell: powershell
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+        run: |
+          if (-not $env:NEXUS_HOST -or -not $env:NEXUS_USER -or -not $env:NEXUS_PASSWORD) {
+            throw "Nexus secrets are missing"
+          }
+
+          $workspace = (Get-Location).Path
+          $scriptPath = Join-Path $env:RUNNER_TEMP "build-publish.sh"
+
+          $bashScript = @'
+          set -euo pipefail
+
+          apt-get update
+          apt-get install -y --no-install-recommends dpkg-dev curl ca-certificates
+
+          VERSION=$(sed -nE 's/^const Version = "([^"]+)".*/\1/p' main.go)
+          if [ -z "$VERSION" ]; then
+            echo "Could not determine application version"
+            exit 1
+          fi
+
+          echo "Building syspulse version $VERSION"
+
+          mkdir -p "build/syspulse_${VERSION}/DEBIAN"
+          mkdir -p "build/syspulse_${VERSION}/usr/bin"
+          mkdir -p dist
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/syspulse .
+
+          install -m 0755 dist/syspulse "build/syspulse_${VERSION}/usr/bin/syspulse"
+
+          cat > "build/syspulse_${VERSION}/DEBIAN/control" <<EOF
+          Package: syspulse
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: DevOps Team <devops@example.com>
+          Description: Lightweight CLI tool for a system health snapshot
+           Reads /proc and reports uptime, load average and memory info.
+          Depends: libc6 (>= 2.17)
+          EOF
+
+          dpkg-deb --build --root-owner-group "build/syspulse_${VERSION}" "dist/syspulse_${VERSION}_amd64.deb"
+
+          dpkg-deb --info "dist/syspulse_${VERSION}_amd64.deb"
+
+          curl --fail --silent --show-error \
+            --user "${NEXUS_USER}:${NEXUS_PASSWORD}" \
+            --form "apt.asset=@dist/syspulse_${VERSION}_amd64.deb" \
+            "http://${NEXUS_HOST}:8081/service/rest/v1/components?repository=syspulse"
+
+          echo "Package uploaded successfully"
+          '@
+
+          [System.IO.File]::WriteAllText(
+            $scriptPath,
+            $bashScript,
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+          $scriptMount = $scriptPath -replace '\\', '/'
+          docker run --rm `
+            -v "${workspace}:/workspace" `
+            -v "${scriptMount}:/tmp/build-publish.sh:ro" `
+            -w /workspace `
+            -e NEXUS_HOST `
+            -e NEXUS_USER `
+            -e NEXUS_PASSWORD `
+            golang:1.21-bookworm bash /tmp/build-publish.sh
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Build or Nexus upload failed"
+          }
+
+      - name: Verify installation in Ubuntu 22.04
+        shell: powershell
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+        run: |
+          docker run --rm `
+            -e NEXUS_HOST `
+            ubuntu:22.04 bash -lc '
+              set -e
+              apt-get update
+              apt-get install -y ca-certificates
+              echo "deb [trusted=yes] http://${NEXUS_HOST}:8081/repository/syspulse/ stable main" > /etc/apt/sources.list.d/syspulse.list
+              apt-get update
+              apt-get install -y syspulse
+              syspulse --version
+              syspulse
+            '
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Installation or verification failed"
+          }
+
+      - name: Upload Debian package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: syspulse-deb
+          path: dist/*.deb
+          if-no-files-found: error
