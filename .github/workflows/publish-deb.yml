@@ -75,10 +75,13 @@ jobs:
           echo "Package uploaded successfully"
           '@
 
+          $bashScript = $bashScript -replace "`r`n", "`n"
+          $bashScript = $bashScript -replace "`r", "`n"
+
           [System.IO.File]::WriteAllText(
-            $scriptPath,
-            $bashScript,
-            (New-Object System.Text.UTF8Encoding($false))
+          $scriptPath,
+          $bashScript,
+          (New-Object System.Text.UTF8Encoding($false))
           )
 
           $scriptMount = $scriptPath -replace '\\', '/'
