@@ -70,21 +70,23 @@ jobs:
           curl --fail --silent --show-error \
             --user "${NEXUS_USER}:${NEXUS_PASSWORD}" \
             --form "apt.asset=@dist/syspulse_${VERSION}_amd64.deb" \
+            --form "apt.asset.filename=syspulse_${VERSION}_amd64.deb" \
+            --form "apt.distribution=stable" \
             "http://${NEXUS_HOST}:8081/service/rest/v1/components?repository=syspulse"
 
           echo "Package uploaded successfully"
           '@
 
-          $bashScript = $bashScript -replace "`r`n", "`n"
-          $bashScript = $bashScript -replace "`r", "`n"
+          $bashScript = $bashScript.Replace("`r", "")
 
           [System.IO.File]::WriteAllText(
-          $scriptPath,
-          $bashScript,
-          (New-Object System.Text.UTF8Encoding($false))
+            $scriptPath,
+            $bashScript,
+            (New-Object System.Text.UTF8Encoding($false))
           )
 
           $scriptMount = $scriptPath -replace '\\', '/'
+
           docker run --rm `
             -v "${workspace}:/workspace" `
             -v "${scriptMount}:/tmp/build-publish.sh:ro" `
